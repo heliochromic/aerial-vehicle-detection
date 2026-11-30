@@ -1,0 +1,37 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Task description
+task/
+
+# Data: ignore everything, but keep the video and image folder structure
+data/*
+
+!data/videos/
+data/videos/*
+!data/videos/train/
+!data/videos/val/
+data/videos/train/*
+data/videos/val/*
+!data/videos/train/.gitkeep
+!data/videos/val/.gitkeep
+
+!data/imgs/
+data/imgs/*
+!data/imgs/train/
+!data/imgs/val/
+data/imgs/train/*
+data/imgs/val/*
+!data/imgs/train/.gitkeep
+!data/imgs/val/.gitkeep
+
+!data/datasets/
+data/datasets/*
