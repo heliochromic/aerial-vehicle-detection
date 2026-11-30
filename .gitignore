@@ -35,3 +35,4 @@ data/imgs/val/*
 
 !data/datasets/
 data/datasets/*
+!data/datasets/.gitkeep
