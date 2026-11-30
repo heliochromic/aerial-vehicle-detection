@@ -1,6 +1,6 @@
 """Command line interface: `avd <command>`.
 
-Every setting is a required argument: there are no paths or defaults in the code.
+Settings are passed as arguments: there are no paths or defaults in the code.
 Modules are imported inside the handlers so that `avd --help` stays fast
 and does not load torch or FiftyOne.
 """
@@ -69,7 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.set_defaults(handler=handler, parser=command)
 
         def arg(flag, **kwargs):
-            command.add_argument(flag, required=True, **kwargs)
+            kwargs.setdefault("required", True)
+            command.add_argument(flag, **kwargs)
 
         return arg
 
@@ -79,17 +80,25 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--stride", type=_positive_int, help="keep every N-th frame")
 
     arg = add("label", _label, "auto-label frames with Grounding DINO")
-    arg("--dataset-dir", type=Path)
-    arg("--split")
+    arg("--imgs-dir", type=Path, help="folder with one subfolder of frames per split")
+    arg("--datasets-dir", type=Path, help="folder where datasets are created")
+    arg("--name", required=False, help="dataset name; UTC time like 20260131235959Z if omitted")
+    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
     arg("--model", help="Grounding DINO model id or path")
-    arg("--prompt", help="text prompt, e.g. 'car. truck. bus.'")
+    arg("--prompt", help="what to detect, e.g. 'car. truck. bus. motorcycle.'")
+    arg("--class-name", help="single class that all detections are saved as")
     arg("--box-threshold", type=float)
     arg("--text-threshold", type=float)
+    arg("--confidence", action="store_true", required=False, help="add confidence as a 6th label column")
+    arg("--sahi", action="store_true", required=False, help="sliced inference for small objects")
+    arg("--slice-width", type=_positive_int, required=False, help="tile width in pixels, with --sahi")
+    arg("--slice-height", type=_positive_int, required=False, help="tile height in pixels, with --sahi")
+    arg("--overlap", type=float, required=False, help="tile overlap ratio, e.g. 0.2, with --sahi")
 
     arg = add("view", _view, "review the dataset in FiftyOne")
     arg("--dataset-dir", type=Path)
-    arg("--split")
-    arg("--port", type=_positive_int)
+    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
+    arg("--port", type=_positive_int, default=8080, required=False)
 
     arg = add("train", _train, "train the detector")
     arg("--data", type=Path, help="Ultralytics dataset YAML")
@@ -108,7 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     arg = add("eval", _eval, "compute metrics by distance band")
     arg("--dataset-dir", type=Path)
-    arg("--split")
+    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
     arg("--weights", type=Path)
     arg("--conf", type=float, help="confidence threshold")
     arg("--hfov", type=float, help="camera horizontal FOV, degrees")
@@ -122,7 +131,16 @@ def main() -> None:
     args = vars(build_parser().parse_args())
     handler, parser = args.pop("handler"), args.pop("parser")
 
-    if "split" in args:
-        _check_split(parser, args["dataset_dir"] / "images", args["split"])
+    if args.get("sahi"):
+        if any(args[key] is None for key in ("slice_width", "slice_height", "overlap")):
+            parser.error("--sahi requires --slice-width, --slice-height and --overlap")
+        if not 0 <= args["overlap"] < 1:
+            parser.error("--overlap must be in [0, 1)")
+
+    if "splits" in args:
+        # `label` creates the dataset, so its splits come from the frames folder
+        root = args["imgs_dir"] if "imgs_dir" in args else args["dataset_dir"] / "images"
+        for split in args["splits"]:
+            _check_split(parser, root, split)
 
     handler(argparse.Namespace(**args))

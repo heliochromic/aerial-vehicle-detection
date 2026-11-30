@@ -5,7 +5,7 @@ from pathlib import Path
 
 def evaluate(
     dataset_dir: Path,
-    split: str,
+    splits: list[str],
     weights: Path,
     conf: float,
     hfov: float,

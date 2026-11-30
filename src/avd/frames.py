@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import cv2
+from tqdm import tqdm
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
@@ -25,6 +26,9 @@ def _extract_video(source: Path, imgs_dir: Path, stride: int) -> None:
         raise SystemExit(f"cannot open video: {source}")
 
     index = saved = 0
+    # the frame count comes from the container metadata and may be approximate
+    total = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+    progress = tqdm(total=total if total > 0 else None, desc=source.name, unit="frame")
     try:
         while video.grab():
             if index % stride == 0:
@@ -34,7 +38,9 @@ def _extract_video(source: Path, imgs_dir: Path, stride: int) -> None:
                     raise SystemExit(f"failed to save frame {index} to {path}")
                 saved += 1
             index += 1
+            progress.update()
     finally:
+        progress.close()
         video.release()
 
     if saved == 0:
