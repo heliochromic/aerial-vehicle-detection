@@ -16,9 +16,25 @@ def _frames(args: argparse.Namespace) -> None:
 
 
 def _label(args: argparse.Namespace) -> None:
-    from avd.labeling import label
+    kwargs = vars(args)
+    labeler = kwargs.pop("labeler")
+    if labeler == "grounding-dino":
+        from avd.labelers.grounding_dino import label
+    else:
+        if labeler == "sam3":
+            from avd.labelers.sam3 import label
+        else:
+            from avd.labelers.yolo import label
 
-    label(**vars(args))
+        del kwargs["text_threshold"]
+
+    label(**kwargs)
+
+
+def _filter(args: argparse.Namespace) -> None:
+    from avd.filter import filter_dataset
+
+    filter_dataset(**vars(args))
 
 
 def _view(args: argparse.Namespace) -> None:
@@ -79,21 +95,27 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--imgs-dir", type=Path, help="folder to save the frames")
     arg("--stride", type=_positive_int, help="keep every N-th frame")
 
-    arg = add("label", _label, "auto-label frames with Grounding DINO")
+    arg = add("label", _label, "auto-label frames with Grounding DINO, SAM 3 or YOLO")
+    arg("--labeler", choices=["grounding-dino", "sam3", "yolo"])
     arg("--imgs-dir", type=Path, help="folder with one subfolder of frames per split")
     arg("--datasets-dir", type=Path, help="folder where datasets are created")
     arg("--name", required=False, help="dataset name; UTC time like 20260131235959Z if omitted")
     arg("--splits", nargs="+", help="one or more splits, e.g. train val")
-    arg("--model", help="Grounding DINO model id or path")
+    arg("--model", help="model id or path, e.g. facebook/sam3")
     arg("--prompt", help="what to detect, e.g. 'car. truck. bus. motorcycle.'")
-    arg("--class-name", help="single class that all detections are saved as")
-    arg("--box-threshold", type=float)
-    arg("--text-threshold", type=float)
-    arg("--confidence", action="store_true", required=False, help="add confidence as a 6th label column")
+    arg("--box-threshold", type=float, help="minimum detection score")
+    arg("--text-threshold", type=float, required=False, help="only for grounding-dino")
     arg("--sahi", action="store_true", required=False, help="sliced inference for small objects")
     arg("--slice-width", type=_positive_int, required=False, help="tile width in pixels, with --sahi")
     arg("--slice-height", type=_positive_int, required=False, help="tile height in pixels, with --sahi")
     arg("--overlap", type=float, required=False, help="tile overlap ratio, e.g. 0.2, with --sahi")
+    arg("--debug", action="store_true", required=False, help="add confidence as a 6th label column")
+
+    arg = add("filter", _filter, "turn a debug dataset into a regular one, filtered by confidence")
+    arg("--dataset-dir", type=Path, help="dataset created with --debug")
+    arg("--out-dir", type=Path, help="new dataset folder, must not exist")
+    arg("--min-confidence", type=float, help="drop boxes below this score")
+    arg("--step", type=_positive_int, help="keep every N-th frame, 1 keeps all")
 
     arg = add("view", _view, "review the dataset in FiftyOne")
     arg("--dataset-dir", type=Path)
@@ -130,6 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = vars(build_parser().parse_args())
     handler, parser = args.pop("handler"), args.pop("parser")
+
+    if "labeler" in args:
+        if args["labeler"] != "grounding-dino" and args["text_threshold"] is not None:
+            parser.error("--text-threshold is only for --labeler grounding-dino")
+        if args["labeler"] == "grounding-dino" and args["text_threshold"] is None:
+            parser.error("--text-threshold is required with --labeler grounding-dino")
 
     if args.get("sahi"):
         if any(args[key] is None for key in ("slice_width", "slice_height", "overlap")):

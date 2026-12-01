@@ -4,11 +4,8 @@ from pathlib import Path
 
 import fiftyone as fo
 
-def view(
-    dataset_dir: Path,
-    splits: list[str],
-    port: int,
-) -> None:
+
+def view(dataset_dir: Path, splits: list[str], port: int, color: str = "#FF00FF") -> None:
     dataset = fo.Dataset()
 
     for split in splits:
@@ -19,6 +16,13 @@ def view(
             tags=split,
         )
 
-    dataset.set_field("ground_truth.detections.label", None).save()
+    if len(dataset.distinct("ground_truth.detections.label")) <= 1:
+        dataset.set_field("ground_truth.detections.label", None).save()
+
+    dataset.app_config.color_scheme = fo.ColorScheme(
+        color_by="field",
+        fields=[{"path": "ground_truth", "fieldColor": color}],
+    )
+    dataset.save()
 
     fo.launch_app(dataset, port=port).wait()
