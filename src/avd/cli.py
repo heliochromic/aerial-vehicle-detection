@@ -31,10 +31,10 @@ def _label(args: argparse.Namespace) -> None:
     label(**kwargs)
 
 
-def _filter(args: argparse.Namespace) -> None:
-    from avd.filter import filter_dataset
+def _convert(args: argparse.Namespace) -> None:
+    from avd.converter import convert
 
-    filter_dataset(**vars(args))
+    convert(**vars(args))
 
 
 def _view(args: argparse.Namespace) -> None:
@@ -49,16 +49,22 @@ def _train(args: argparse.Namespace) -> None:
     train(**vars(args))
 
 
+def _val(args: argparse.Namespace) -> None:
+    from avd.model.val import val
+
+    val(**vars(args))
+
+
+def _prune(args: argparse.Namespace) -> None:
+    from avd.model.prune import prune
+
+    prune(**vars(args))
+
+
 def _predict(args: argparse.Namespace) -> None:
     from avd.model.predict import predict
 
     predict(**vars(args))
-
-
-def _eval(args: argparse.Namespace) -> None:
-    from avd.eval.metrics import evaluate
-
-    evaluate(**vars(args))
 
 
 def _positive_int(value: str) -> int:
@@ -66,6 +72,16 @@ def _positive_int(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be >= 1")
     return number
+
+
+def _length(value: str) -> tuple[str, float]:
+    name, metres = value.split("=")
+    return name, float(metres)
+
+
+def _distance_args(arg) -> None:
+    arg("--dfov", type=float, help="camera diagonal FOV, degrees")
+    arg("--lengths", type=_length, nargs="+", help="real length of every class in metres, e.g. car=4.5")
 
 
 def _check_split(parser: argparse.ArgumentParser, root: Path, split: str) -> None:
@@ -100,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--imgs-dir", type=Path, help="folder with one subfolder of frames per split")
     arg("--datasets-dir", type=Path, help="folder where datasets are created")
     arg("--name", required=False, help="dataset name; UTC time like 20260131235959Z if omitted")
-    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
+    arg("--splits", nargs="+", help="one or more splits, e.g. train test")
     arg("--model", help="model id or path, e.g. facebook/sam3")
     arg("--prompt", help="what to detect, e.g. 'car. truck. bus. motorcycle.'")
     arg("--box-threshold", type=float, help="minimum detection score")
@@ -111,40 +127,56 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--overlap", type=float, required=False, help="tile overlap ratio, e.g. 0.2, with --sahi")
     arg("--debug", action="store_true", required=False, help="add confidence as a 6th label column")
 
-    arg = add("filter", _filter, "turn a debug dataset into a regular one, filtered by confidence")
+    arg = add(
+        "convert",
+        _convert,
+        "convert a debug dataset into a regular one without confidence, filtered by confidence",
+    )
     arg("--dataset-dir", type=Path, help="dataset created with --debug")
     arg("--out-dir", type=Path, help="new dataset folder, must not exist")
     arg("--min-confidence", type=float, help="drop boxes below this score")
     arg("--step", type=_positive_int, help="keep every N-th frame, 1 keeps all")
+    arg("--single-class", action="store_true", required=False, help="merge all classes into `vehicle`")
+    arg("--val", required=False, help="train frames whose name starts with this become the val split")
 
     arg = add("view", _view, "review the dataset in FiftyOne")
     arg("--dataset-dir", type=Path)
-    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
+    arg("--splits", nargs="+", help="one or more splits, e.g. train test")
     arg("--port", type=_positive_int, default=8080, required=False)
 
     arg = add("train", _train, "train the detector")
-    arg("--data", type=Path, help="Ultralytics dataset YAML")
+    arg("--dataset-yaml", type=Path, help="dataset.yaml of a dataset without confidence")
     arg("--model", type=Path, help="model YAML or weights")
+    arg("--pretrained", type=Path, required=False, help="weights to start from, e.g. COCO yolo11n.pt")
     arg("--epochs", type=_positive_int)
-    arg("--imgsz", type=_positive_int)
+    arg("--imgsz", type=_positive_int, required=False, help="longest side of the train frames if omitted")
+    arg("--batch", type=_positive_int)
+    arg("--scale", type=float, nargs=2, metavar=("MIN", "MAX"), help="random resize range, 1 keeps the size at imgsz")
+    arg("--device", help="e.g. cpu, mps, 0")
+    arg("--out-dir", type=Path)
+    arg("--pruned", action="store_true", required=False, help="fine-tune pruned weights, keeping their layer widths")
+    _distance_args(arg)
+
+    arg = add("val", _val, "evaluate weights on val and test without training")
+    arg("--dataset-yaml", type=Path, help="dataset.yaml of a dataset without confidence")
+    arg("--weights", type=Path, help="trained or pruned .pt")
+    arg("--imgsz", type=_positive_int, required=False, help="longest side of the train frames if omitted")
     arg("--batch", type=_positive_int)
     arg("--device", help="e.g. cpu, mps, 0")
     arg("--out-dir", type=Path)
+    _distance_args(arg)
+
+    arg = add("prune", _prune, "remove the weakest channels of a trained detector")
+    arg("--weights", type=Path, help="trained .pt")
+    arg("--out", type=Path, help="pruned .pt")
+    arg("--max-params", type=_positive_int, help="prune until the model has fewer parameters")
+    arg("--keep", type=int, nargs="*", default=[], required=False, help="indices of layers not to prune directly")
 
     arg = add("predict", _predict, "run the detector on a video")
     arg("--source", type=Path, help="input video")
     arg("--weights", type=Path)
     arg("--conf", type=float, help="confidence threshold")
     arg("--out", type=Path, help="output video")
-
-    arg = add("eval", _eval, "compute metrics by distance band")
-    arg("--dataset-dir", type=Path)
-    arg("--splits", nargs="+", help="one or more splits, e.g. train val")
-    arg("--weights", type=Path)
-    arg("--conf", type=float, help="confidence threshold")
-    arg("--hfov", type=float, help="camera horizontal FOV, degrees")
-    arg("--car-length", type=float, help="reference car length, metres")
-    arg("--bands", type=float, nargs="+", help="band edges in metres, e.g. 0 200 400")
 
     return parser
 
@@ -158,6 +190,12 @@ def main() -> None:
             parser.error("--text-threshold is only for --labeler grounding-dino")
         if args["labeler"] == "grounding-dino" and args["text_threshold"] is None:
             parser.error("--text-threshold is required with --labeler grounding-dino")
+
+    if args.get("pruned") and (args["model"].suffix != ".pt" or args["pretrained"]):
+        parser.error("--pruned requires .pt weights in --model and no --pretrained")
+
+    if "scale" in args and not 0 < args["scale"][0] <= args["scale"][1]:
+        parser.error("--scale requires 0 < MIN <= MAX")
 
     if args.get("sahi"):
         if any(args[key] is None for key in ("slice_width", "slice_height", "overlap")):

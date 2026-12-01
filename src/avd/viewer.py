@@ -16,11 +16,12 @@ def view(dataset_dir: Path, splits: list[str], port: int, color: str = "#FF00FF"
             tags=split,
         )
 
-    if len(dataset.distinct("ground_truth.detections.label")) <= 1:
+    multiclass = len(dataset.distinct("ground_truth.detections.label")) > 1
+    if not multiclass:
         dataset.set_field("ground_truth.detections.label", None).save()
 
     dataset.app_config.color_scheme = fo.ColorScheme(
-        color_by="field",
+        color_by="value" if multiclass else "field",
         fields=[{"path": "ground_truth", "fieldColor": color}],
     )
     dataset.save()

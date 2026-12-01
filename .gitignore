@@ -18,20 +18,20 @@ data/*
 !data/videos/
 data/videos/*
 !data/videos/train/
-!data/videos/val/
+!data/videos/test/
 data/videos/train/*
-data/videos/val/*
+data/videos/test/*
 !data/videos/train/.gitkeep
-!data/videos/val/.gitkeep
+!data/videos/test/.gitkeep
 
 !data/imgs/
 data/imgs/*
 !data/imgs/train/
-!data/imgs/val/
+!data/imgs/test/
 data/imgs/train/*
-data/imgs/val/*
+data/imgs/test/*
 !data/imgs/train/.gitkeep
-!data/imgs/val/.gitkeep
+!data/imgs/test/.gitkeep
 
 !data/datasets/
 data/datasets/*
@@ -39,3 +39,6 @@ data/datasets/*
 
 # Model weights
 *.pt
+
+# Training runs
+runs/
