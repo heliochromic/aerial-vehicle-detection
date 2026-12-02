@@ -1,8 +1,9 @@
-"""FiftyOne: review, fix and export labels."""
+"""FiftyOne: review labels and save the fixes back to the YOLO files."""
 
 from pathlib import Path
 
 import fiftyone as fo
+import yaml
 
 
 def view(dataset_dir: Path, splits: list[str], port: int, color: str = "#FF00FF") -> None:
@@ -26,4 +27,24 @@ def view(dataset_dir: Path, splits: list[str], port: int, color: str = "#FF00FF"
     )
     dataset.save()
 
-    fo.launch_app(dataset, port=port).wait()
+    try:
+        fo.launch_app(dataset, port=port).wait()
+    finally:
+        _save(dataset)
+
+
+def _save(dataset: fo.Dataset) -> None:
+    """Write the boxes shown in FiftyOne to the label files of a dataset without confidence."""
+    dataset.reload()
+    for sample in dataset:
+        image = Path(sample.filepath)
+        names = yaml.safe_load((image.parents[2] / "dataset.yaml").read_text())["names"]
+        ids = {name: i for i, name in names.items()}
+
+        lines = []
+        for box in sample.ground_truth.detections:
+            if box.confidence is not None:
+                raise SystemExit("this dataset has confidence: edit the one made by `convert`")
+            x, y, w, h = box.bounding_box
+            lines.append(f"{ids.get(box.label, 0)} {x + w / 2:.6f} {y + h / 2:.6f} {w:.6f} {h:.6f}\n")
+        (image.parents[2] / "labels" / image.parent.name / f"{image.stem}.txt").write_text("".join(lines))

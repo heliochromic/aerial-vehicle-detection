@@ -15,6 +15,12 @@ def _frames(args: argparse.Namespace) -> None:
     extract(**vars(args))
 
 
+def _tile(args: argparse.Namespace) -> None:
+    from avd.tile import tile
+
+    tile(**vars(args))
+
+
 def _label(args: argparse.Namespace) -> None:
     kwargs = vars(args)
     labeler = kwargs.pop("labeler")
@@ -55,10 +61,16 @@ def _val(args: argparse.Namespace) -> None:
     val(**vars(args))
 
 
-def _prune(args: argparse.Namespace) -> None:
-    from avd.model.prune import prune
+def _cv(args: argparse.Namespace) -> None:
+    from avd.model.cv import cross_validate
 
-    prune(**vars(args))
+    cross_validate(**vars(args))
+
+
+def _final(args: argparse.Namespace) -> None:
+    from avd.model.cv import final
+
+    final(**vars(args))
 
 
 def _predict(args: argparse.Namespace) -> None:
@@ -111,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--imgs-dir", type=Path, help="folder to save the frames")
     arg("--stride", type=_positive_int, help="keep every N-th frame")
 
+    arg = add("tile", _tile, "save a 2x2 tiled copy of a video next to it, at the same resolution")
+    arg("--video", type=Path, help="video file")
+
     arg = add("label", _label, "auto-label frames with Grounding DINO, SAM 3 or YOLO")
     arg("--labeler", choices=["grounding-dino", "sam3", "yolo"])
     arg("--imgs-dir", type=Path, help="folder with one subfolder of frames per split")
@@ -154,23 +169,34 @@ def build_parser() -> argparse.ArgumentParser:
     arg("--scale", type=float, nargs=2, metavar=("MIN", "MAX"), help="random resize range, 1 keeps the size at imgsz")
     arg("--device", help="e.g. cpu, mps, 0")
     arg("--out-dir", type=Path)
-    arg("--pruned", action="store_true", required=False, help="fine-tune pruned weights, keeping their layer widths")
     _distance_args(arg)
 
     arg = add("val", _val, "evaluate weights on val and test without training")
     arg("--dataset-yaml", type=Path, help="dataset.yaml of a dataset without confidence")
-    arg("--weights", type=Path, help="trained or pruned .pt")
+    arg("--weights", type=Path, help="trained .pt")
     arg("--imgsz", type=_positive_int, required=False, help="longest side of the train frames if omitted")
     arg("--batch", type=_positive_int)
     arg("--device", help="e.g. cpu, mps, 0")
     arg("--out-dir", type=Path)
+    arg("--conf", type=float, required=False, help="fixed confidence threshold; chosen on val if omitted")
     _distance_args(arg)
 
-    arg = add("prune", _prune, "remove the weakest channels of a trained detector")
-    arg("--weights", type=Path, help="trained .pt")
-    arg("--out", type=Path, help="pruned .pt")
-    arg("--max-params", type=_positive_int, help="prune until the model has fewer parameters")
-    arg("--keep", type=int, nargs="*", default=[], required=False, help="indices of layers not to prune directly")
+    arg = add("cv", _cv, "leave-one-clip-out: score settings and choose the confidence threshold")
+    arg("--dataset-yaml", type=Path, help="dataset with every training clip in train and no separate val")
+    arg("--model", type=Path, help="model YAML")
+    arg("--pretrained", type=Path, required=False, help="weights to start from, e.g. COCO yolo11n.pt")
+    arg("--epochs", type=_positive_int, help="every fold and the final model train exactly this long")
+    arg("--imgsz", type=_positive_int, required=False, help="longest side of the train frames if omitted")
+    arg("--batch", type=_positive_int)
+    arg("--scale", type=float, nargs=2, metavar=("MIN", "MAX"), help="random resize range, 1 keeps the size at imgsz")
+    arg("--seed", type=int)
+    arg("--device", help="e.g. cpu, mps, 0")
+    arg("--out-dir", type=Path)
+    _distance_args(arg)
+
+    arg = add("final", _final, "train on every clip with the cv settings, evaluate test at the cv threshold")
+    arg("--cv", type=Path, help="cv.json written by `avd cv`")
+    arg("--device", help="e.g. cpu, mps, 0")
 
     arg = add("predict", _predict, "run the detector on a video")
     arg("--source", type=Path, help="input video")
@@ -190,9 +216,6 @@ def main() -> None:
             parser.error("--text-threshold is only for --labeler grounding-dino")
         if args["labeler"] == "grounding-dino" and args["text_threshold"] is None:
             parser.error("--text-threshold is required with --labeler grounding-dino")
-
-    if args.get("pruned") and (args["model"].suffix != ".pt" or args["pretrained"]):
-        parser.error("--pruned requires .pt weights in --model and no --pretrained")
 
     if "scale" in args and not 0 < args["scale"][0] <= args["scale"][1]:
         parser.error("--scale requires 0 < MIN <= MAX")

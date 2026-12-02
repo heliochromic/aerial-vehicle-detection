@@ -1,0 +1,178 @@
+# Aerial vehicle detection
+
+A vehicle detector with fewer than 500k parameters for drone footage, trained on model-generated labels.
+
+## Setup
+
+I installed [uv](https://docs.astral.sh/uv/) on my computer, and it manages Python 3.14 and all dependencies from `uv.lock`. I built and ran the whole pipeline on a RunPod pod with an NVIDIA L4 GPU. `make demo` also needs `ffmpeg`.
+
+```bash
+make sync
+```
+
+Put the Pexels clips into `data/videos/train/` and `data/videos/test/`.
+
+## Data
+
+| Role | Pexels clips | Frames (every 12th) |
+|---|---|---|
+| Train | 8968356, 5382494, 8457857, 3405804 | 207 |
+| Eval | 13722963, plus a 2x2 tiled copy of it | 154 (77 + 77) |
+
+I keep every 12th frame in both sets. Neighboring frames are nearly identical, so using them all would not improve the detector but would take much more time to train. With more time, I would replace the fixed stride with an embedding-distance filter that keeps a frame only if it differs enough from those already kept.
+
+The test video only has boxes at 0–200 m. `make tile` puts four half-size copies of each frame into one, to add data for the 200–400 m band in the test set.
+
+```bash
+make frames VIDEO_DIR=data/videos/train IMGS_DIR=data/imgs/train STRIDE=12
+make tile VIDEO=data/videos/test/13722963_1080_1920_30fps.mp4
+make frames VIDEO_DIR=data/videos/test IMGS_DIR=data/imgs/test STRIDE=12
+```
+
+## Labels
+
+I tried 3 auto-labeling models and spent a lot of time getting them all to work. I read the ban on ready-made aerial datasets as probably covering auto-labeling too, and without labeled data it is hard to pick the best option by eye.
+
+I chose **SAM 3 without SAHI**, because the other models produced more false positives. SAHI did not improve boxes much, added false positives and took much more time. There are few enough samples to correct by hand. At scale, I would tune the prompt, confidence thresholds and SAHI parameters on a labeled set, if available.
+
+| Labeler | Model | Score threshold | Boxes, full frame | Boxes, SAHI |
+|---|---|---|---:|---:|
+| Grounding DINO | `grounding-dino-base` | box 0.2, text 0.25 | 3755 | 4487 |
+| SAM 3 | `facebook/sam3` | 0.3 | 3576 | 4862 |
+| YOLO (COCO) | `yolo26l` | 0.25 | 613 | 2440 |
+
+Box counts are raw output on the same 104 train frames, so they do not measure quality. SAHI uses 640x360 tiles with 50% overlap, plus the full frame.
+
+SAM 3 is an open-vocabulary model driven by text prompts, so instead of a single `vehicle` prompt I used the 4 classes seen in the train videos: car, motorcycle, bus and truck. This helped improve the labels and estimate distance, since vehicle lengths differ. The final YOLO11n-based detector merges them into one `vehicle` class.
+
+| Single `vehicle` prompt | 4 class prompts |
+|:---:|:---:|
+| <img src="assets/singleclass.jpg" alt="Labels with a single vehicle prompt" width="450"> | <img src="assets/multiclass.jpg" alt="Labels with four class prompts" width="450"> |
+
+This produced 9112 raw boxes on 207 train frames. Of overlapping boxes (IoU > 0.5), only the highest-scoring one is kept.
+
+```bash
+make label-sam3 NAME=sam3-multiclass
+```
+
+### Review and correction
+
+I used FiftyOne to review the labels clip by clip.
+
+- **Confidence 0.3:** at this SAM 3 threshold, 3405804 and 5382494 had 1–2 false positives per frame. I removed them by hand in FiftyOne. On a dataset this small it was faster than improving the auto-labeling pipeline, which I could not even measure without a labeled set.
+- **3405804 (urban intersection):** motorcycles were the hardest. At a high confidence threshold many of them were missed, and at a low one their boxes started to merge.
+- **5382494 (rural highway, light traffic):** false positives in the rural surroundings.
+- **8457857 (simple highway, top-down):** some trucks still get two boxes instead of one large box, and roadside equipment was labeled as a truck.
+
+  ![Two boxes on one truck](assets/two-bboxes-per-truck.jpg)
+
+- **8968356 (highway interchange):** labels were fine, even for the many small objects. The only issue was the model switching between truck and bus across frames, which matters little because the final detector has one class.
+- **Test video:** SAM 3 worked very well, and I found no problems.
+
+In total, I removed about 220 boxes of the 9112 raw ones on the train clips, added about 20, and fixed about 40 (changed the class or the size). I did not change anything on the test video. I counted this by comparing the raw SAM 3 labels with the final ones, so the numbers are approximate.
+
+`make convert` turns the raw SAM 3 output, which has a confidence score for each box, into a regular YOLO dataset: it drops boxes below `MIN_CONFIDENCE`, keeps every `STEP`-th frame, and removes the confidence column.
+
+```bash
+make convert DATASET_DIR=data/datasets/sam3-multiclass OUT_DIR=data/datasets/sam3-multiclass-no-val MIN_CONFIDENCE=0.3 STEP=1
+make view DATASET_DIR=data/datasets/sam3-multiclass-no-val SPLITS="train test"
+```
+
+## Eval setup
+
+The clips have no distance information, so I estimate it for every ground-truth box from its size in pixels, and use it to put the box into 0–200 m or 200–400 m. Boxes farther than 400 m are not counted.
+
+I assume a pinhole camera. The real camera is unknown, so I assumed it is a DJI Mavic with a medium tele camera, which has a diagonal field of view (DFOV) of 35°. The focal length is `f = diagonal_px / (2 · tan(DFOV / 2))`, about 3493 px, and the distance is
+
+`distance = f · real_length / box_px`,
+
+where `box_px` is the long side of the box. The length comes from the SAM 3 class, with assumed sizes: motorcycle 2.1 m, car 4.5 m, truck 8 m, bus 12 m. For example, a car with a 100 px box is about 157 m away. A false positive has no class, so I treat it as a car.
+
+The original test video has almost no vehicles at 200–400 m (222 boxes in the first band, 8 in the second). So I added a copy where every frame is four half-size copies of itself (`make tile`). The vehicles are half the size, so the estimated distance doubles. Together, the test set has 797 boxes in 0–200 m, 300 in 200–400 m (292 from the tiled copy), and 30 farther. The bands depend on the assumed FOV, and the tiled copy only imitates distance: it has no real long-range details, and every vehicle appears 4 times.
+
+A detection is a true positive if its IoU with a ground-truth box is at least 0.5, and each box can be matched only once. It goes to the band of that box. A detection without a match is a false positive, and a box without one is missed. Time to first detection is the time from the first vehicle appearing in a band to the first correct detection in it, averaged over the two test clips (the original and the tiled one). Frames are 0.4 s apart, so it cannot be more precise than that. I count false alarms per minute of the source video, not per evaluated frame: I take every 12th frame, so each one stands for 12 / fps seconds, and the formula is `FP × 60 × fps / (N_frames × step)`. The task's `FP × 60 / N_frames` would treat every frame as one second.
+
+## Training
+
+Fine-tuning a model on only 4 videos, where most of the frames look the same, is not easy. A random train/validation split would put similar frames from one sequence in both sets, which is data leakage. A split into 3 train and 1 validation sequences is also not an option, because the sequences differ in object size, gimbal angle and camera position, and the result would depend on which one I pick. So I used cross-validation: I hold out each sequence once as validation and train on the other 3.
+
+All folds use the same settings and number of epochs, and I take the last checkpoint, so nothing is selected on the held-out sequence. It is also the validation split, so I can follow the training curves on it. Then each model predicts its held-out sequence at a very low confidence, I pool the predictions of all 4 folds, and I choose the threshold with the best F1 over all boxes, at any distance. It is chosen only on train sequences, so the test video takes no part in it. Finally, I train a new model on all 4 sequences with the same settings and evaluate it on the test video with this threshold.
+
+At first I ran all of this with the original YOLO11n config, which has 2,590,035 parameters with one class, far above the 500k limit. I tried to generate structured pruning code, but in the limited time I could not make it work properly and understand it. So I reduced the size by hand, in a copy of the config, `models/yolo11-new-scales.yaml`:
+
+| | Original | New |
+|---|---:|---:|
+| Width multiplier | 0.25 | 0.1875 |
+| Max channels | 1024 | 256 |
+| Depth multiplier | 0.50 | 0.50 |
+| Parameters | 2,590,035 | 436,347 |
+
+For reference, the first run with the original 2.6M model gave these results on the test video, at the confidence threshold of 0.038 chosen by CV:
+
+| Metric | 0–200 m | 200–400 m |
+|---|---:|---:|
+| Detection rate, TP / (TP + FN) | 0.99 | 0.94 |
+| Precision, TP / (TP + FP) | 0.83 | 0.30 |
+| False alarms / min of source video | 159.74 | 643.83 |
+| Time to first detection, s | 0.00 | 0.40 |
+| mAP@0.5 | 0.98 | 0.83 |
+| TP / FP / ground truth | 791 / 164 / 797 | 281 / 661 / 300 |
+
+The architecture is the same, just narrower. I still start from the COCO `yolo11n.pt`, but only about 28% of the weights have the same shape in the narrower network, so most of it trains from scratch. I then reran CV and the final training with this model.
+
+```bash
+make cv DATASET_YAML=data/datasets/sam3-multiclass-no-val/dataset.yaml MODEL=models/yolo11-new-scales.yaml
+make final CV=runs/sam3-multiclass-no-val/<time>/cv.json
+```
+
+Training without CV is also possible: `make convert` with `VAL=<clip>` holds out one train sequence as validation, and `make train` keeps the best epoch and chooses the threshold on it. It is faster, but the result depends on which sequence I hold out, which is why I used CV.
+
+```bash
+make convert DATASET_DIR=data/datasets/sam3-multiclass OUT_DIR=data/datasets/sam3-multiclass-val MIN_CONFIDENCE=0.3 STEP=1 VAL=8968356
+make train DATASET_YAML=data/datasets/sam3-multiclass-val/dataset.yaml
+```
+
+### Augmentation
+
+I kept the default Ultralytics augmentations except the scale. After the first CV run, on the held-out train sequences and not on the test video, I saw that the model struggles with the many small objects. So I replaced the default scale range of 0.5–1.5x with 1.5–4x, which only enlarges the boxes. No setting was chosen by looking at the test video.
+
+## Results
+
+Parameters: 436,347. Confidence threshold: 0.064, chosen by CV. Weights: [Google Drive](https://drive.google.com/drive/folders/1z5Yifg1EL0ktqcLFpSf3VkdUt93W08Pw?usp=drive_link). Architecture: [`models/yolo11-new-scales.yaml`](models/yolo11-new-scales.yaml), a narrower YOLO11n.
+
+| Metric | 0–200 m | 200–400 m |
+|---|---:|---:|
+| Detection rate, TP / (TP + FN) | 0.93 | 0.86 |
+| Precision, TP / (TP + FP) | 0.46 | 0.11 |
+| False alarms / min of source video | 854.22 | 2100.00 |
+| Time to first detection, s | 0.00 | 0.00 |
+| mAP@0.5 (bonus) | 0.60 | 0.24 |
+| TP / FP / ground truth | 745 / 877 / 797 | 258 / 2156 / 300 |
+
+The model finds most of the vehicles in both bands, but with many false alarms, especially at 200–400 m, where only 1 detection in 9 is correct. The reason is the low confidence threshold that CV gave. It keeps recall high but ruins precision, so it is definitely not the best trade-off. I did not change it after seeing these numbers, because the threshold must be chosen on train data only, not on the test video.
+
+Examples from the test video, with the ground truth on the left and the predictions on the right:
+
+| Ground truth | Predictions |
+|:---:|:---:|
+| <img src="assets/val_batch1_labels.jpg" alt="Ground truth on test frames" width="320"> | <img src="assets/val_batch1_pred.jpg" alt="Predictions on test frames" width="320"> |
+
+The detector running on the whole test video, at the same confidence threshold: [assets/demo.mp4](assets/demo.mp4).
+
+```bash
+make demo SOURCE=data/videos/test/13722963_1080_1920_30fps.mp4 WEIGHTS=<weights> CONF=0.0635
+```
+
+## What's next
+
+Here are a few improvements I would make:
+
+1. Implement structured pruning. Instead of just reducing the channels and the width of all layers equally, it would remove the least important ones, which should keep the performance higher at the same size. I read that it should work, but in this task I did not have the skills to get it working the first time. Also this would allow to ship this solution for every model, no matter is this yolo5n or yolo26n
+2. Evaluate the auto-labeling pipelines on labeled data. I understand that with military data this is not possible, but measuring each solution on a close domain would make the choice more confident and better justified, and it seems better to me than choosing by eye and fixing the labels by hand.
+3. Use an embedding-distance filter to choose the frames. Now the stride of 12 is just my guess, and the filter would justify it.
+4. Smooth the detections over time, for example with tracking, to remove false alarms that appear for only one frame.
+5. Add more videos to the train and validation sets to make the data more diverse. There are only 4 train clips now, and they differ a lot in object size, gimbal angle and camera position.
+
+### AI usage
+
+I used Claude mainly to help write code and to quickly prototype different approaches. I tried to keep the code clean, easy to understand and easy to maintain. I also used it to fix the grammar and the logic of this README. 

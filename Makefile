@@ -1,8 +1,12 @@
-.PHONY: sync frames label label-grounding-dino label-sam3 label-yolo convert view train prune val finetune
+.PHONY: sync tile frames label label-grounding-dino label-sam3 label-yolo convert view train cv final val predict demo
 
-# install dependencies from uv.lock into .venv
 sync:
 	uv sync
+
+# 2x2 tiled copy of a video: every frame is four half-size copies, so vehicles look twice as far
+# make tile VIDEO=data/videos/test/13722963_1080_1920_30fps.mp4
+tile:
+	uv run avd tile --video "$(VIDEO)"
 
 # make frames VIDEO_DIR=data/videos/test IMGS_DIR=data/imgs/test STRIDE=12
 frames:
@@ -43,49 +47,67 @@ label:
 		$(if $(SAHI),--sahi --slice-width "$(SLICE_WIDTH)" --slice-height "$(SLICE_HEIGHT)" --overlap "$(OVERLAP)") \
 		$(if $(DEBUG),--debug)
 
-# make view DATASET_DIR=data/datasets/sam3-multiclass-dev SPLITS="train test" [PORT=8080]
+# make view DATASET_DIR=data/datasets/sam3-multiclass-no-val SPLITS="train test" [PORT=8080]
 view:
 	uv run avd view --dataset-dir "$(DATASET_DIR)" --splits $(SPLITS) $(if $(PORT),--port "$(PORT)")
 
-# SINGLE_CLASS=1 merges them all into `vehicle`
-# make convert DATASET_DIR=data/datasets/sam3-multiclass OUT_DIR=data/datasets/sam3-multiclass-dev MIN_CONFIDENCE=0.5 STEP=2 [SINGLE_CLASS=1] [VAL=8968356]
+# make convert DATASET_DIR=data/datasets/sam3-multiclass OUT_DIR=data/datasets/sam3-multiclass-no-val MIN_CONFIDENCE=0.3 STEP=1 [SINGLE_CLASS=1 merges all classes into `vehicle`] [VAL=8968356]
 convert:
 	uv run avd convert --dataset-dir "$(DATASET_DIR)" --out-dir "$(OUT_DIR)" --min-confidence "$(MIN_CONFIDENCE)" --step "$(STEP)" $(if $(SINGLE_CLASS),--single-class) $(if $(VAL),--val "$(VAL)")
 
 # distance metrics: DJI Mavic medium tele camera (diagonal FOV) and real class lengths in metres
-train val finetune: DFOV = 35
-train val finetune: LENGTHS = motorcycle=2.1 car=4.5 truck=8.0 bus=12.0
+train cv val: DFOV = 35
+train cv val: LENGTHS = motorcycle=2.1 car=4.5 truck=8.0 bus=12.0
 
-# make train DATASET_YAML=data/datasets/sam3-multiclass-dev/dataset.yaml
-train: MODEL = $(CURDIR)/models/yolo11.yaml
+# make train DATASET_YAML=data/datasets/sam3-multiclass-no-val/dataset.yaml
+train: MODEL = $(CURDIR)/models/yolo11-new-scales.yaml
 train: PRETRAINED = $(if $(filter %.yaml,$(MODEL)),yolo11n.pt)
-train: EPOCHS = 100
-train: BATCH = 8
-train: SCALE = 1.0 2.0
+train: EPOCHS = 50
+train: BATCH = 16
+train: SCALE = 1.5 4.0
 train: DEVICE = 0
 train: OUT_DIR = runs
 train:
 	uv run avd train --dataset-yaml "$(DATASET_YAML)" --model "$(MODEL)" $(if $(PRETRAINED),--pretrained "$(PRETRAINED)") --epochs "$(EPOCHS)" $(if $(IMGSZ),--imgsz "$(IMGSZ)") \
 		--batch "$(BATCH)" --scale $(SCALE) --device "$(DEVICE)" --out-dir "$(OUT_DIR)" --dfov "$(DFOV)" --lengths $(LENGTHS)
 
-# make prune WEIGHTS=runs/sam3-multiclass-dev/20261201125754Z/train/weights/best.pt OUT=runs/sam3-multiclass-dev/20261201125754Z/train/weights/pruned.pt [KEEP="9 12"]
-prune: MAX_PARAMS = 500000
-prune:
-	uv run avd prune --weights "$(WEIGHTS)" --out "$(OUT)" --max-params "$(MAX_PARAMS)" $(if $(KEEP),--keep $(KEEP))
+# leave-one-clip-out over the train clips; the test split is not used
+# make cv DATASET_YAML=data/datasets/sam3-multiclass-no-val/dataset.yaml [SCALE="0.8 2.5"]
+cv: MODEL = $(CURDIR)/models/yolo11-new-scales.yaml
+cv: PRETRAINED = yolo11n.pt
+cv: EPOCHS = 50
+cv: BATCH = 16
+cv: SCALE = 1.5 4.0
+cv: SEED = 0
+cv: DEVICE = 0
+cv: OUT_DIR = runs
+cv:
+	uv run avd cv --dataset-yaml "$(DATASET_YAML)" --model "$(MODEL)" $(if $(PRETRAINED),--pretrained "$(PRETRAINED)") --epochs "$(EPOCHS)" $(if $(IMGSZ),--imgsz "$(IMGSZ)") \
+		--batch "$(BATCH)" --scale $(SCALE) --seed "$(SEED)" --device "$(DEVICE)" --out-dir "$(OUT_DIR)" --dfov "$(DFOV)" --lengths $(LENGTHS)
 
-# make val DATASET_YAML=data/datasets/sam3-multiclass-dev/dataset.yaml WEIGHTS=runs/.../pruned.pt
-val: BATCH = 8
+# train on all clips with the settings and threshold of a cv run, then evaluate test
+# make final CV=runs/sam3-multiclass-no-val/<time>/cv.json
+final: DEVICE = 0
+final:
+	uv run avd final --cv "$(CV)" --device "$(DEVICE)"
+
+# make val DATASET_YAML=data/datasets/sam3-multiclass-no-val/dataset.yaml WEIGHTS=runs/.../best.pt
+val: BATCH = 16
 val: DEVICE = 0
 val: OUT_DIR = runs
 val:
-	uv run avd val --dataset-yaml "$(DATASET_YAML)" --weights "$(WEIGHTS)" $(if $(IMGSZ),--imgsz "$(IMGSZ)") --batch "$(BATCH)" --device "$(DEVICE)" --out-dir "$(OUT_DIR)" --dfov "$(DFOV)" --lengths $(LENGTHS)
+	uv run avd val --dataset-yaml "$(DATASET_YAML)" --weights "$(WEIGHTS)" $(if $(IMGSZ),--imgsz "$(IMGSZ)") --batch "$(BATCH)" --device "$(DEVICE)" --out-dir "$(OUT_DIR)" --dfov "$(DFOV)" --lengths $(LENGTHS) $(if $(CONF),--conf "$(CONF)")
 
-# make finetune DATASET_YAML=data/datasets/sam3-multiclass-dev/dataset.yaml WEIGHTS=runs/.../pruned.pt
-finetune: EPOCHS = 100
-finetune: BATCH = 8
-finetune: SCALE = 1.0 2.5
-finetune: DEVICE = 0
-finetune: OUT_DIR = runs
-finetune:
-	uv run avd train --pruned --dataset-yaml "$(DATASET_YAML)" --model "$(WEIGHTS)" --epochs "$(EPOCHS)" $(if $(IMGSZ),--imgsz "$(IMGSZ)") \
-		--batch "$(BATCH)" --scale $(SCALE) --device "$(DEVICE)" --out-dir "$(OUT_DIR)" --dfov "$(DFOV)" --lengths $(LENGTHS)
+# copy of a video with the detections drawn
+# make predict SOURCE=data/videos/test/13722963_1080_1920_30fps.mp4 WEIGHTS=runs/.../last.pt CONF=0.064 OUT=runs/predict.mp4
+predict:
+	uv run avd predict --source "$(SOURCE)" --weights "$(WEIGHTS)" --conf "$(CONF)" --out "$(OUT)"
+
+# `predict`, then downscaled and compressed with ffmpeg into assets/demo.mp4
+# make demo SOURCE=data/videos/test/13722963_1080_1920_30fps.mp4 WEIGHTS=runs/.../last.pt CONF=0.064
+demo: OUT = assets/demo.mp4
+demo: WIDTH = 540
+demo:
+	uv run avd predict --source "$(SOURCE)" --weights "$(WEIGHTS)" --conf "$(CONF)" --out "$(OUT).raw.mp4"
+	ffmpeg -y -loglevel error -i "$(OUT).raw.mp4" -vf "scale=$(WIDTH):-2" -c:v libx264 -crf 30 -pix_fmt yuv420p -movflags +faststart "$(OUT)"
+	rm "$(OUT).raw.mp4"

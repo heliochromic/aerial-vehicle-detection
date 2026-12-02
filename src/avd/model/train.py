@@ -13,18 +13,26 @@ from ultralytics.models.yolo.detect import DetectionTrainer
 from avd.model.val import evaluate_splits, long_side, new_run_dir
 
 
-class _PrunedTrainer(DetectionTrainer):
-    """Trainer that fine-tunes the loaded model instead of rebuilding it from its YAML."""
-
-    def get_model(self, cfg=None, weights=None, verbose=True):
-        """Return the pruned model with its own layer widths and weights."""
-        return weights.float()
-
-
 def _name_vehicle(trainer) -> None:
     """`single_cls` names the class `item`; rename it before it is saved into the weights."""
     names = {0: "vehicle"}
     trainer.data["names"] = trainer.model.names = trainer.ema.ema.names = names
+
+
+def fit(model: Path, pretrained: Path | None, scale: list[float], **settings) -> DetectionTrainer:
+    """Train one model and return the finished trainer."""
+    detector = YOLO(model)
+    detector.add_callback("on_pretrain_routine_end", _name_vehicle)
+
+    transfer = {"pretrained": str(pretrained)} if pretrained else {}
+    detector.train(
+        scale=tuple(scale),
+        name="train",
+        single_cls=True,
+        **transfer,
+        **settings,
+    )
+    return detector.trainer
 
 
 def train(
@@ -37,7 +45,6 @@ def train(
     scale: list[float],
     device: str,
     out_dir: Path,
-    pruned: bool,
     dfov: float,
     lengths: list[tuple[str, float]],
 ) -> None:
@@ -52,20 +59,9 @@ def train(
         data=str(dataset_yaml), imgsz=imgsz, batch=batch, device=device, project=str(run_dir), single_cls=True
     )
 
-    detector = YOLO(model)
-    detector.add_callback("on_pretrain_routine_end", _name_vehicle)
+    settings = {key: value for key, value in common.items() if key != "single_cls"}
+    trainer = fit(model, pretrained, scale, epochs=epochs, **settings)
 
-    transfer = {"pretrained": str(pretrained)} if pretrained else {}
-    detector.train(
-        trainer=_PrunedTrainer if pruned else None,
-        epochs=epochs,
-        scale=tuple(scale),
-        name="train",
-        **transfer,
-        **common,
-    )
-
-    trainer = detector.trainer
     weights = trainer.last if config["val"] == config["train"] else trainer.best
     evaluate_splits(weights, config, run_dir, common, dfov, dict(lengths))
     print(f"weights: {weights}\nresults: {run_dir}")
