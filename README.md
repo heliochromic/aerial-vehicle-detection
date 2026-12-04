@@ -2,11 +2,11 @@
 
 A vehicle detector with fewer than 500k parameters for drone footage, trained on model-generated labels.
 
-p.s. this is a slightly updated readme file. i know about the 8 hours rule, but i reread it with a fresh mind the day after sending it, and i didn't like some parts and the lack of explanations, so i added them. if this is really a matter of principle, please look at the previous commit (ae9b9bd) instead. it is almost the same, as i haven't changed the code or other assets, so the updated readme only has a bit more detail on my decisions.
+p.s. this is a slightly updated readme file. i know about the 8 hours rule, but i reread it with a fresh mind the day after sending it, and i didn't like some parts and the lack of explanations, so i added them. if this is really a matter of principle, please look at the previous commit ([ae9b9bd](https://github.com/heliochromic/aerial-vehicle-detection/tree/ae9b9bd8ef20eb3497d0ac3f5cfc1d64cce71f80)) instead. it is almost the same, as i haven't changed the code or other assets, so the updated readme only has a bit more detail on my decisions.
 
 p.s.2 i also forgot to mention that all videos were downloaded in 1920 × 1080 (and validation in 1920 × 1080) to keep the resolution consistent across images and to spend less time on inference. also, your company's only available daylight camera, the svitlych-662, has full hd resolution, so i took this into account
 
-p.s.3 i had another fresh look at the metrics, and it is my mistake that i didn't do it during the 8 hours of the task. lowering back the min scale of the augmentation helped the model see small cars. the details are in the [Augmentation](#augmentation) section. the version made in the 8 hours is still in commit (ae9b9bd).
+p.s.3 i had another fresh look at the metrics, and it is my mistake that i didn't do it during the 8 hours of the task. lowering back the min scale of the augmentation helped the model see small cars. the details are in the [Augmentation](#augmentation) section. the version made in the 8 hours is still in commit ([ae9b9bd](https://github.com/heliochromic/aerial-vehicle-detection/tree/ae9b9bd8ef20eb3497d0ac3f5cfc1d64cce71f80)).
 
 ## Setup
 
