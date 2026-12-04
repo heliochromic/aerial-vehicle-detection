@@ -6,6 +6,8 @@ p.s. this is a slightly updated readme file. i know about the 8 hours rule, but 
 
 p.s.2 i also forgot to mention that all videos were downloaded in 1920 × 1080 (and validation in 1920 × 1080) to keep the resolution consistent across images and to spend less time on inference. also, your company's only available daylight camera, the svitlych-662, has full hd resolution, so i took this into account
 
+p.s.3 i had another fresh look at the metrics, and it is my mistake that i didn't do it during the 8 hours of the task. lowering back the min scale of the augmentation helped the model see small cars. the details are in the [Augmentation](#augmentation) section. the version made in the 8 hours is still in commit (ae9b9bd).
+
 ## Setup
 
 I installed [uv](https://docs.astral.sh/uv/) on my computer, and it manages Python 3.14 and all dependencies from `uv.lock`. I built and ran the whole pipeline on a RunPod pod with an NVIDIA L4 GPU. `make demo` also needs `ffmpeg`.
@@ -144,6 +146,12 @@ make train DATASET_YAML=data/datasets/sam3-multiclass-val/dataset.yaml
 
 I kept the default Ultralytics augmentations except the scale. After the first CV run, on the held-out train sequences and not on the test video, I saw that the model struggles with the many small objects, especially when the data it trains on has few bigger examples of vehicles. So I replaced the default scale range of 0.5–1.5x with 1.5–4x, which only enlarges the images. Vehicles in the training data are already hard to see, so making them even smaller would not help, while enlarged copies give the model bigger examples with a shape that is easier to learn. If a person can't see a vehicle in a frame, in most cases no model will find it there with high confidence either. No setting was chosen by looking at the test video.
 
+Later, after another fresh look at the metrics (see p.s.3), I tried lowering the min scale from 1.5 to 0.5 (`SCALE="0.5 4.0"`), so the model also sees shrunk copies of the frames. On the CV fold where 8968356 is the validation clip, the 1.5–4 model found almost no cars, while the 0.5–4 model sees many of the small ones and with higher confidence. At the last epoch mAP@0.5 went from 0.0002 to 0.029 and precision from 0.0006 to 0.16. The threshold chosen by CV went up from 0.064 to 0.147.
+
+| CV fold 8968356, scale 1.5–4 | CV fold 8968356, scale 0.5–4 |
+|:---:|:---:|
+| <img src="assets/val_batch1_pred_8968356_scale_1.5-4.jpg" alt="Fold 8968356 predictions, scale 1.5-4" width="450"> | <img src="assets/val_batch1_pred_8968356_scale_0.5-4.jpg" alt="Fold 8968356 predictions, scale 0.5-4" width="450"> |
+
 ## Results
 
 Parameters: 436,347. Confidence threshold: 0.064, chosen by CV. Weights: [Google Drive](https://drive.google.com/drive/folders/1z5Yifg1EL0ktqcLFpSf3VkdUt93W08Pw?usp=drive_link). Architecture: [`models/yolo11-new-scales.yaml`](models/yolo11-new-scales.yaml), a narrower YOLO11n.
@@ -170,6 +178,22 @@ The detector running on the whole test video, at the same confidence threshold: 
 ```bash
 make demo SOURCE=data/videos/test/13722963_1080_1920_30fps.mp4 WEIGHTS=<weights> CONF=0.0635
 ```
+
+### Additional: scale 0.5–4
+
+Test video metrics of the final models with both scale ranges (see [Augmentation](#augmentation)), each at its own CV threshold. The 1.5–4 columns repeat the [Results](#results) above. The two runs have slightly different ground-truth counts, so the comparison is not exact.
+
+| Metric | 1.5–4, 0–200 m | 1.5–4, 200–400 m | 0.5–4, 0–200 m | 0.5–4, 200–400 m |
+|---|---:|---:|---:|---:|
+| Confidence threshold | 0.064 | 0.064 | 0.147 | 0.147 |
+| Detection rate, TP / (TP + FN) | 0.93 | 0.86 | 0.40 | 0.79 |
+| Precision, TP / (TP + FP) | 0.46 | 0.11 | 0.70 | 0.17 |
+| False alarms / min of source video | 854.22 | 2100.00 | 134.42 | 1134.74 |
+| Time to first detection, s | 0.00 | 0.00 | 0.80 | 0.40 |
+| mAP@0.5 | 0.60 | 0.24 | 0.60 | 0.18 |
+| TP / FP / ground truth | 745 / 877 / 797 | 258 / 2156 / 300 | 321 / 138 / 801 | 232 / 1165 / 293 |
+
+The 0.5–4 detector running on the whole test video, at its confidence threshold of 0.147: [assets/demo_with_small_scales.mp4](assets/demo_with_small_scales.mp4).
 
 ## What's next
 
